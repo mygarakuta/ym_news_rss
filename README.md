@@ -18,6 +18,7 @@ plugins/metadata/ym_news_rss/
 ```
 
 사이드바에 **신문 · RSS** 탭이 생깁니다 (모든 세션). 외부 패키지는 필요 없습니다 (표준 라이브러리만).
+저장소: https://github.com/mygarakuta/ym_news_rss (1.1.1부터. 예전 yume-script/ym_news_rss에서 설치했어도 1.1.1로 업데이트하면 이후는 여기서 받습니다)
 `update_manifest`가 이 저장소의 `main`을 가리키므로, 저장소가 공개되어 있으면 플러그인 업데이트로 새 버전을 받을 수 있습니다.
 
 ## 기능

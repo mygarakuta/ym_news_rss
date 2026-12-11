@@ -841,7 +841,7 @@ class YmNewsRssProvider(BaseMetadataProvider):
     update_manifest = {
         "enabled": True,
         "provider": "github-raw",
-        "raw_base_url": "https://raw.githubusercontent.com/yume-script/ym_news_rss/main",
+        "raw_base_url": "https://raw.githubusercontent.com/mygarakuta/ym_news_rss/main",
         "files": ["ym_news_rss.py", "__init__.py", "VERSION", "index.html", "style.css", "script.js"],
         "version_file": "VERSION",
         "version_key": "plugin version",
