@@ -19,13 +19,30 @@
     defaults: $('.ynr-defaults'), cancel: $('.ynr-cancel'), save: $('.ynr-save'), setMsg: $('.ynr-set-msg'),
   };
 
-  const state = { libs: [], lib: '@latest', cat: '@all', hours: 0, items: [], total: 0, seq: 0, init: null, alive: true };
+  const state = { libs: [], lib: '@latest', cat: '@all', hours: 0, view: 'grid', items: [], total: 0, seq: 0, init: null, alive: true };
   try {
     state.lib = localStorage.getItem('ynr.lib') || '@latest';
     state.cat = localStorage.getItem('ynr.cat') || '@all';
     state.hours = Number(localStorage.getItem('ynr.hours') || 0) || 0;
+    state.view = localStorage.getItem('ynr.view') === 'list' ? 'list' : 'grid';
   } catch (e) { /* (저장소를 못 쓰는 브라우저) */ }
   el.hours.value = String(state.hours);
+  const viewBtns = Array.from(root.querySelectorAll('.ynr-view'));
+
+  // 보기 방식: 액자형(grid) · 리스트형(list)
+  function applyView() {
+    el.list.classList.toggle('ynr-grid', state.view === 'grid');
+    viewBtns.forEach((b) => {
+      const on = b.dataset.view === state.view;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+  }
+  viewBtns.forEach((b) => b.addEventListener('click', () => {
+    state.view = b.dataset.view === 'list' ? 'list' : 'grid';
+    save('ynr.view', state.view);
+    applyView();
+  }));
 
   function dbType() {
     return document.documentElement.getAttribute('data-library-type') || 'general';
@@ -81,7 +98,7 @@
     return url;
   }
 
-  function setImage(img, url) {
+  function setImage(img, url, onFail) {
     const src = imageSrc(url);
     if (!src) { img.hidden = true; return; }
     img.hidden = false;
@@ -89,6 +106,7 @@
     img.onerror = () => {
       if (src !== url && img.src !== url) { img.src = url; return; }
       img.hidden = true;
+      if (onFail) onFail();
     };
     img.src = src;
   }
@@ -139,12 +157,14 @@
     if (it.image) {
       const img = node('img', 'ynr-item-thumb');
       img.alt = ''; img.loading = 'lazy';
-      setImage(img, it.image);
+      setImage(img, it.image, () => img.replaceWith(node('div', 'ynr-item-ph', it.origin || '뉴스')));
       li.appendChild(img);
+    } else {
+      li.appendChild(node('div', 'ynr-item-ph', it.origin || '뉴스'));   // (액자형에서만 보임)
     }
     const main = node('div', 'ynr-item-main');
     main.appendChild(node('div', 'ynr-item-title', it.title));
-    main.appendChild(node('div', 'ynr-item-meta', [it.origin, ago(it.date), it.author].filter(Boolean).join(' · ')));
+    main.appendChild(node('div', 'ynr-item-meta', [it.origin, ago(it.date), it.author !== it.origin && it.author].filter(Boolean).join(' · ')));
     if (it.summary) main.appendChild(node('div', 'ynr-item-sum', it.summary));
     li.appendChild(main);
     const open = () => openItem(it.id);
@@ -191,7 +211,7 @@
       if (!state.alive) return;
       const it = data.item;
       el.rTitle.textContent = it.title;
-      el.rMeta.textContent = [it.origin, it.author, fullDate(it.date)].filter(Boolean).join(' · ');
+      el.rMeta.textContent = [it.origin, it.author !== it.origin && it.author, fullDate(it.date)].filter(Boolean).join(' · ');
       setImage(el.rImage, it.image);
       el.rBody.replaceChildren();
       const paras = String(it.summary || '').split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
@@ -321,5 +341,6 @@
   if (Array.isArray(cleanups)) cleanups.push(cleanup);
   else if (cleanups && typeof cleanups.add === 'function') cleanups.add(cleanup);
 
+  applyView();
   start();
 })(typeof pluginId !== 'undefined' ? pluginId : undefined, typeof container !== 'undefined' ? container : undefined);

@@ -181,3 +181,13 @@ def test_http_get_retries(monkeypatch):
     monkeypatch.setattr(m.urllib.request, "urlopen", fake)
     assert m.http_get("http://x.ex/rss") == b"ok"
     assert seen[1][1] == m.FEED_UA
+
+
+def test_escaped_html_summary():
+    body = "&lt;center&gt; &lt;img src=&quot;https://ex.com/p.jpg&quot;&gt; &lt;/center&gt;&lt;br&gt;본문 첫 줄 &amp;lt;인용&amp;gt;"
+    feed = (f'<rss version="2.0"><channel><title>k</title><item><title>t</title><link>https://ex.com/1</link>'
+            f'<description>{body}</description></item></channel></rss>').encode()
+    it = m.parse_feed(feed, NOW)["items"][0]
+    assert it["summary"] == "본문 첫 줄 <인용>"
+    assert it["image"] == "https://ex.com/p.jpg"
+    assert m.to_text("a &lt; b") == "a < b"
