@@ -3,3 +3,4 @@ __pycache__/
 .pytest_cache/
 ym_news_rss_settings.json
 *.tmp
+ym_news_rss_logos.json

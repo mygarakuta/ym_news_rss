@@ -24,6 +24,7 @@ import re
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 import zlib
@@ -438,9 +439,9 @@ def parse_feed(data, now=None, known=None):
     return feed
 
 
-def public_item(it, origin="", full=False):
+def public_item(it, origin="", full=False, src=""):
     out = {"id": it["id"], "title": it["title"], "link": it["link"], "date": it["date"], "author": it["author"],
-           "image": it["image"], "origin": origin}
+           "image": it["image"], "origin": origin, "src": src}
     s = it.get("summary") or ""
     out["summary"] = s if full else (s if len(s) <= LIST_SUMMARY else s[:LIST_SUMMARY].rstrip() + "..")
     return out
@@ -456,7 +457,37 @@ def clean_settings(raw):
     cats = [c for c, _ in CATEGORIES] if cats is None else ["all"] + [c for c, _ in CATEGORIES[1:] if c in {str(x) for x in cats if isinstance(x, str)}]
     if not outlets and not feeds:
         raise ValueError("언론사를 하나 이상 고르거나 RSS 주소를 넣어 주세요.")
-    return {"outlets": outlets, "cats": cats, "feeds": feeds}
+    return {"outlets": outlets, "cats": cats, "feeds": feeds, "logos": clean_logos(raw.get("logos"))}
+
+
+LOGO_KEY = re.compile(r"^(?:[a-z0-9_]{1,40}|f-[0-9a-f]{10})$")
+LOGO_DATA = re.compile(r"^data:image/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$")
+LOGO_DATA_MAX = 400 * 1024        # 사용자가 올린 그림 하나 (data: 주소 글자 수)
+LOGO_TOTAL_MAX = 8 * 1024 * 1024
+
+
+def clean_logo_value(value):
+    """사용자가 넣은 로고 자리 그림: http(s) 주소 또는 data:image/(png|jpeg|gif|webp) - 아니면 """""
+    value = str(value or "").strip()
+    if re.match(r"^https?://\S+$", value) and len(value) <= 1000:
+        return value
+    if len(value) <= LOGO_DATA_MAX and LOGO_DATA.match(value):
+        return value
+    return ""
+
+
+def clean_logos(value):
+    """{"언론사 id" | "f-피드 id": 그림} - 빈 것·이상한 것은 뺀다"""
+    out, total = {}, 0
+    for k, v in (value.items() if isinstance(value, dict) else []):
+        k, v = str(k), clean_logo_value(v)
+        if not v or not LOGO_KEY.match(k):
+            continue
+        total += len(v)
+        if total > LOGO_TOTAL_MAX:
+            break
+        out[k] = v
+    return out
 
 
 def feeds_text(feeds):
@@ -554,6 +585,156 @@ def http_get(url):
     raise FeedHTTPError(first or 0)
 
 
+def fetch_raw(url, timeout=10, max_bytes=2 * 1024 * 1024, accept="*/*"):
+    """(bytes, 마지막 주소, Content-Type) - 로고·홈페이지용 (한 번만 묻는다)"""
+    req = urllib.request.Request(url, headers={"User-Agent": DEFAULT_UA, "Accept": accept, "Accept-Encoding": "gzip, deflate"})
+    with _opener.open(req, timeout=timeout) as resp:
+        buf = bytearray()
+        while True:
+            chunk = resp.read(64 * 1024)
+            if not chunk:
+                break
+            buf.extend(chunk)
+            if len(buf) > max_bytes:
+                raise ValueError("너무 큽니다")
+        return (_decode_body(bytes(buf), resp.headers.get("Content-Encoding")), resp.geturl() or url,
+                (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower())
+
+
+def sniff_image(data):
+    """그림 bytes -> MIME (모르는 형식이면 "")"""
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if data[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data[:4] in (b"\x00\x00\x01\x00", b"\x00\x00\x02\x00"):
+        return "image/x-icon"
+    head = data[:600].lstrip().lower()
+    if head.startswith(b"<svg") or (head.startswith(b"<?xml") and b"<svg" in head):
+        return "image/svg+xml"
+    return ""
+
+
+_LINK_RE = re.compile(r"<link\b[^>]*>", re.I)
+_META_RE = re.compile(r"<meta\b[^>]*>", re.I)
+
+
+def _attr(tag, name):
+    m = re.search(r"\b" + name + r"""\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""", tag, re.I)
+    return html.unescape(next(g for g in m.groups() if g is not None)).strip() if m else ""
+
+
+def icon_candidates(page, base):
+    """홈페이지 HTML -> 로고로 쓸 그림 주소들 (좋은 것부터): apple-touch-icon · 큰 icon · /favicon.ico · og:image"""
+    found = []
+    for tag in _LINK_RE.findall(page):
+        rel = _attr(tag, "rel").lower().split()
+        href = _attr(tag, "href")
+        if not href or "mask-icon" in rel or not ({"icon", "apple-touch-icon", "apple-touch-icon-precomposed"} & set(rel)):
+            continue
+        sizes = [int(x) for x in re.findall(r"(\d+)x\d+", _attr(tag, "sizes"))]
+        size = max(sizes) if sizes else (180 if any(r.startswith("apple-touch-icon") for r in rel) else 16)
+        if href.lower().endswith(".svg") or _attr(tag, "type").lower() == "image/svg+xml":
+            size = max(size, 150)
+        found.append((min(size, 512), urllib.parse.urljoin(base, href)))
+    found.sort(key=lambda x: -x[0])
+    out = [u for _, u in found]
+    out.append(urllib.parse.urljoin(base, "/favicon.ico"))
+    for tag in _META_RE.findall(page):
+        if _attr(tag, "property").lower() in ("og:image", "og:logo") or _attr(tag, "itemprop").lower() == "logo":
+            if _attr(tag, "content"):
+                out.append(urllib.parse.urljoin(base, _attr(tag, "content")))
+    seen, res = set(), []
+    for u in out:
+        if re.match(r"^https?://", u) and u not in seen:
+            seen.add(u)
+            res.append(u)
+    return res[:6]
+
+
+def find_logo(site, fetch=None):
+    """홈페이지 주소 -> 로고 data: 주소 (못 찾으면 "")"""
+    import base64
+    fetch = fetch or fetch_raw
+    try:
+        page, final, _ctype = fetch(site, accept="text/html,application/xhtml+xml,*/*;q=0.8")
+        cands = icon_candidates(page[:600000].decode("utf-8", "replace"), final)
+    except Exception:  # 홈페이지가 안 열려도 /favicon.ico는 해 본다
+        cands = [urllib.parse.urljoin(site, "/favicon.ico")]
+    for url in cands:
+        try:
+            data, _final, ctype = fetch(url, max_bytes=300 * 1024)
+        except Exception:
+            continue
+        mime = sniff_image(data) or (ctype if ctype.startswith("image/") and ctype != "image/svg+xml" else "")
+        if mime and len(data) >= 64:
+            return f"data:{mime};base64," + base64.b64encode(data).decode("ascii")
+    return ""
+
+
+class LogoStore(object):
+    """로고 key -> 받아 둔 로고 (플러그인 폴더의 JSON 파일에 둔다). 못 찾은 것은 하루 뒤에, 찾은 것은 30일 뒤에 다시."""
+    OK_TTL = 30 * 86400
+    FAIL_TTL = 86400
+
+    def __init__(self, finder=None):
+        self.finder = finder or find_logo
+        self.lock = threading.Lock()
+        self.data = None
+        self.path = None
+
+    def _load(self, path):
+        if self.data is None or self.path != path:
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    self.data = json.load(f)
+            except (OSError, ValueError):
+                self.data = {}
+            self.path = path
+
+    def _save(self):
+        tmp = self.path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(self.data, f)
+        os.replace(tmp, self.path)
+
+    def get_many(self, path, sites, pool):
+        """{key: 홈페이지} -> {key: data 주소 또는 ""}"""
+        now = time.time()
+        with self.lock:
+            self._load(path)
+            out, todo = {}, {}
+            for k, site in sites.items():
+                hit = self.data.get(k)
+                fresh = hit and hit.get("site") == site and now - hit.get("at", 0) < (self.OK_TTL if hit.get("data") else self.FAIL_TTL)
+                if fresh:
+                    out[k] = hit["data"]
+                else:
+                    todo[k] = site
+        if todo:
+            futures = {k: pool.submit(self.finder, site) for k, site in todo.items()}
+            got = {}
+            for k, fut in futures.items():
+                try:
+                    got[k] = fut.result(timeout=40) or ""
+                except Exception:  # (시간이 넘거나 오류)
+                    got[k] = ""
+            with self.lock:
+                self._load(path)
+                for k, v in got.items():
+                    self.data[k] = {"data": v, "site": todo[k], "at": now}
+                    out[k] = v
+                try:
+                    self._save()
+                except OSError:
+                    pass
+        return out
+
+
 class FeedCache(object):
     """주소 -> {"at", "feed", "error"}. FEED_TTL 동안 그대로, 오래된 것은 먼저 주고 뒤에서 새로 받는다.
     받기 실패하면 예전 것을 그대로 두고 2분 뒤에 다시."""
@@ -620,12 +801,17 @@ class FeedCache(object):
 # ---------------------------------------------------------------------------
 # 라이브러리 (최신 뉴스 + 분류)
 # ---------------------------------------------------------------------------
+def logo_key(button):
+    """단추 값 -> 로고 key ("언론사 id:분야" -> 언론사 id, "f-피드 id"는 그대로)"""
+    return button.split(":", 1)[0]
+
+
 def build_libs(settings):
-    """[{"id", "title", "cats", "targets": {단추: [(이름, 주소)...]}}] - 맨 앞은 "@latest"(모든 분류를 섞어)"""
+    """[{"id", "title", "cats", "targets": {단추: [(이름, 주소, 로고 key)...]}}] - 맨 앞은 "@latest"(모든 분류를 섞어)"""
     out = []
     for g in group_libs(settings):
-        targets = {k: [v] for k, v in g["feeds"].items()}
-        targets["@all"] = [g["feeds"][oid] for oid in g["mix"]]
+        targets = {k: [(v[0], v[1], logo_key(k))] for k, v in g["feeds"].items()}
+        targets["@all"] = [targets[oid][0] for oid in g["mix"]]
         out.append({"id": g["id"], "title": g["title"], "cats": g["cats"], "targets": targets})
     latest = {"id": "@latest", "title": "최신 뉴스", "cats": [], "targets": {"@all": [t for x in out for t in x["targets"]["@all"]]}}
     return [latest] + out
@@ -636,6 +822,7 @@ def build_libs(settings):
 # ---------------------------------------------------------------------------
 _PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
 SETTINGS_FILE = "ym_news_rss_settings.json"
+LOGO_FILE = "ym_news_rss_logos.json"
 
 
 class YmNewsRssProvider(BaseMetadataProvider):
@@ -661,6 +848,7 @@ class YmNewsRssProvider(BaseMetadataProvider):
     }
 
     cache = FeedCache()
+    logos = LogoStore()
     _settings_lock = threading.Lock()
     settings_dir = _PLUGIN_DIR
 
@@ -707,9 +895,9 @@ class YmNewsRssProvider(BaseMetadataProvider):
         if lib is None:
             raise ValueError("이 분류를 찾을 수 없습니다 (설정에서 뺐을 수 있습니다).")
         targets = lib["targets"].get(cat) or lib["targets"]["@all"]
-        got = self.cache.get_many(url for _, url in targets)
+        got = self.cache.get_many(t[1] for t in targets)
         rows, errors, seen = [], [], set()
-        for (name, _url), e in zip(targets, got):
+        for (name, _url, lkey), e in zip(targets, got):
             if e.get("error"):
                 errors.append(f"{name}: {e['error']}")
             for it in (e.get("feed") or {}).get("items") or []:
@@ -717,7 +905,7 @@ class YmNewsRssProvider(BaseMetadataProvider):
                 if key in seen:
                     continue
                 seen.add(key)
-                rows.append((it, name))
+                rows.append((it, name, lkey))
         rows.sort(key=lambda r: r[0]["date"], reverse=True)
         return rows, errors
 
@@ -730,10 +918,13 @@ class YmNewsRssProvider(BaseMetadataProvider):
                 return self._items(context)
             if action_id == "item":
                 return self._item(context)
+            if action_id == "logos":
+                return self._logos(context)
             if action_id == "save_settings":
                 if not self.is_admin():
                     return {"success": False, "error": "관리자만 설정을 바꿀 수 있습니다."}
-                self.save_settings({"outlets": context.get("outlets"), "cats": context.get("cats"), "feeds": context.get("feeds") or ""})
+                self.save_settings({"outlets": context.get("outlets"), "cats": context.get("cats"), "feeds": context.get("feeds") or "",
+                                    "logos": context.get("logos") or {}})
                 return self._init()
         except ValueError as e:
             return {"success": False, "error": str(e)}
@@ -744,11 +935,37 @@ class YmNewsRssProvider(BaseMetadataProvider):
         out = {"success": True, "libs": [{"id": x["id"], "title": x["title"], "cats": x["cats"]} for x in build_libs(settings)],
                "is_admin": self.is_admin()}
         if out["is_admin"]:
-            out["settings"] = {"outlets": settings["outlets"], "cats": settings["cats"], "feeds": feeds_text(settings["feeds"])}
+            out["settings"] = {"outlets": settings["outlets"], "cats": settings["cats"], "feeds": feeds_text(settings["feeds"]),
+                               "logos": settings["logos"]}
+            out["sources"] = self._sources(settings)
             out["catalog"] = {"categories": CATEGORIES, "groups": GROUPS, "defaults": DEFAULT_OUTLETS,
                               "outlets": [{"id": k, "name": o["name"], "group": o["group"], "site": o.get("site", ""), "cats": list(o["feeds"])}
                                           for k, o in OUTLETS.items()]}
         return out
+
+    def _sources(self, settings, all_outlets=True):
+        """로고를 둘 수 있는 곳 [{"key", "name", "site"}] - 언론사 전부(설정 화면에서 고르기 전에도) + 직접 넣은 RSS"""
+        out = [{"key": k, "name": o["name"], "site": o["site"]} for k, o in OUTLETS.items()
+               if all_outlets or k in settings["outlets"]]
+        for f in settings["feeds"]:
+            hit = self.cache.data.get(f["url"]) or {}
+            link = ((hit.get("feed") or {}).get("link")) or ""
+            site = link or re.sub(r"^(https?://[^/]+).*$", r"\1/", f["url"])
+            out.append({"key": f"f-{f['id']}", "name": f.get("title") or re.sub(r"^https?://(www\.)?", "", f["url"]).split("/")[0], "site": site})
+        return out
+
+    def _logos(self, q):
+        """{"keys": [로고 key...]} -> {"logos": {key: {"src", "custom"}}} - 설정에서 넣은 그림이 먼저, 없으면 홈페이지의 로고"""
+        settings = self.load_settings()
+        keys = [str(k) for k in (q.get("keys") or []) if isinstance(k, str) and LOGO_KEY.match(k)][:80]
+        custom = settings["logos"]
+        sources = {s["key"]: s["site"] for s in self._sources(settings)}
+        out = {k: {"src": custom[k], "custom": True} for k in keys if k in custom}
+        need = {k: sources[k] for k in keys if k not in out and k in sources}
+        if need:
+            got = self.logos.get_many(os.path.join(self.settings_dir, LOGO_FILE), need, self.cache.pool)
+            out.update({k: {"src": v, "custom": False} for k, v in got.items()})
+        return {"success": True, "logos": out}
 
     def _items(self, q):
         try:
@@ -761,14 +978,14 @@ class YmNewsRssProvider(BaseMetadataProvider):
             since = time.time() - hours * 3600
             rows = [r for r in rows if r[0]["date"] >= since]
         return {"success": True, "total": len(rows), "errors": errors,
-                "items": [public_item(it, name) for it, name in rows[start:start + size]]}
+                "items": [public_item(it, name, src=lkey) for it, name, lkey in rows[start:start + size]]}
 
     def _item(self, q):
         rows, _errors = self._rows(self.load_settings(), str(q.get("lib") or "@latest"), str(q.get("cat") or "@all"))
-        i = next((n for n, (it, _) in enumerate(rows) if it["id"] == q.get("id")), -1)
+        i = next((n for n, r in enumerate(rows) if r[0]["id"] == q.get("id")), -1)
         if i < 0:
             raise ValueError("기사를 찾을 수 없습니다 (피드에서 내려갔을 수 있습니다).")
         side = lambda r: {"id": r[0]["id"], "title": r[0]["title"]}  # noqa: E731
-        return {"success": True, "item": public_item(rows[i][0], rows[i][1], full=True),
+        return {"success": True, "item": public_item(rows[i][0], rows[i][1], full=True, src=rows[i][2]),
                 "newer": side(rows[i - 1]) if i > 0 else None,
                 "older": side(rows[i + 1]) if i + 1 < len(rows) else None}

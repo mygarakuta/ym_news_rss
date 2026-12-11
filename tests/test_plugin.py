@@ -217,3 +217,71 @@ def test_follows_308():
         assert m.http_get(f"http://127.0.0.1:{srv.server_port}/old") == b"moved ok"
     finally:
         srv.shutdown()
+
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 100
+
+
+def test_clean_logos():
+    good = "data:image/png;base64,iVBORw0KGgo="
+    out = m.clean_logos({"yna": "https://ex.com/a.png", "f-0123456789": good, "bad key": "https://x/y.png",
+                         "chosun": "javascript:alert(1)", "hani": "data:image/svg+xml;base64,AAAA", "khan": ""})
+    assert out == {"yna": "https://ex.com/a.png", "f-0123456789": good}
+    assert m.clean_settings({"logos": {"yna": "https://ex.com/a.png"}})["logos"] == {"yna": "https://ex.com/a.png"}
+
+
+def test_icon_candidates_and_find_logo():
+    page = ('<html><head><link rel="icon" href="/fav16.png" sizes="16x16">'
+            '<link rel="apple-touch-icon" href="//cdn.ex/touch.png">'
+            '<link rel="mask-icon" href="/mask.svg"><meta property="og:image" content="/og.jpg"></head></html>')
+    c = m.icon_candidates(page, "https://news.ex/main/")
+    assert c == ["https://cdn.ex/touch.png", "https://news.ex/fav16.png", "https://news.ex/favicon.ico", "https://news.ex/og.jpg"]
+
+    def fetch(url, **kw):
+        if url == "https://news.ex/":
+            return page.encode(), "https://news.ex/main/", "text/html"
+        if url == "https://news.ex/fav16.png":
+            return PNG, url, "image/png"
+        raise ValueError("404")
+
+    assert m.find_logo("https://news.ex/", fetch).startswith("data:image/png;base64,")
+
+    def nothing(url, **kw):
+        if url.endswith("/"):
+            return b"<html></html>", url, "text/html"
+        return b"<html>not image</html>", url, "text/html"
+
+    assert m.find_logo("https://news.ex/", nothing) == ""
+
+
+def test_logos_action(plugin, monkeypatch):
+    found = []
+
+    def finder(site):
+        found.append(site)
+        return "data:image/png;base64,AAAA" if "a.ex" in site else ""
+
+    monkeypatch.setattr(plugin, "logos", m.LogoStore(finder))
+    items = plugin.run_context_menu_action("general", "items", {"lib": "@latest"})["items"]
+    srcs = {it["origin"]: it["src"] for it in items}
+    assert srcs["A"].startswith("f-") and srcs["A"] != srcs["B"]
+    keys = [srcs["A"], srcs["B"], "nope_key", "../x"]
+    r = plugin.run_context_menu_action("general", "logos", {"keys": keys})
+    assert r["logos"][srcs["A"]] == {"src": "data:image/png;base64,AAAA", "custom": False}
+    assert r["logos"][srcs["B"]] == {"src": "", "custom": False}
+    assert "nope_key" not in r["logos"]
+    assert sorted(found) == ["https://a.ex/", "https://b.ex/"]
+    n = len(found)
+    plugin.run_context_menu_action("general", "logos", {"keys": keys})
+    assert len(found) == n                       # 파일에 받아 둔 것을 쓴다
+    assert os.path.exists(os.path.join(plugin.settings_dir, m.LOGO_FILE))
+    # 설정에서 넣은 그림이 먼저
+    monkeypatch.setattr(m.YmNewsRssProvider, "is_admin", staticmethod(lambda: True))
+    init = plugin.run_context_menu_action("general", "init", {})
+    assert any(x["key"] == "yna" for x in init["sources"]) and any(x["key"] == srcs["B"] for x in init["sources"])
+    feeds = init["settings"]["feeds"]
+    r = plugin.run_context_menu_action("general", "save_settings", {"outlets": [], "feeds": feeds,
+                                                                       "logos": {srcs["B"]: "https://img.ex/b.png"}})
+    assert r["success"] and r["settings"]["logos"] == {srcs["B"]: "https://img.ex/b.png"}
+    r = plugin.run_context_menu_action("general", "logos", {"keys": [srcs["B"]]})
+    assert r["logos"][srcs["B"]] == {"src": "https://img.ex/b.png", "custom": True}

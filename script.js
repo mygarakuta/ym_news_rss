@@ -15,11 +15,11 @@
     errors: $('.ynr-errors'), list: $('.ynr-list'), more: $('.ynr-more'),
     reader: $('.ynr-reader'), back: $('.ynr-back'), newer: $('.ynr-newer'), older: $('.ynr-older'),
     rTitle: $('.ynr-r-title'), rMeta: $('.ynr-r-meta'), rImage: $('.ynr-r-image'), rBody: $('.ynr-r-body'), rLink: $('.ynr-r-link'),
-    settings: $('.ynr-settings'), outlets: $('.ynr-outlets'), setCats: $('.ynr-set-cats'), feeds: $('.ynr-feeds'),
+    settings: $('.ynr-settings'), outlets: $('.ynr-outlets'), logoRows: $('.ynr-logo-rows'), setCats: $('.ynr-set-cats'), feeds: $('.ynr-feeds'),
     defaults: $('.ynr-defaults'), cancel: $('.ynr-cancel'), save: $('.ynr-save'), setMsg: $('.ynr-set-msg'),
   };
 
-  const state = { libs: [], lib: '@latest', cat: '@all', hours: 0, view: 'grid', items: [], total: 0, seq: 0, init: null, alive: true };
+  const state = { libs: [], lib: '@latest', cat: '@all', hours: 0, view: 'grid', logos: {}, logoWait: new Set(), logoEdits: {}, items: [], total: 0, seq: 0, init: null, alive: true };
   try {
     state.lib = localStorage.getItem('ynr.lib') || '@latest';
     state.cat = localStorage.getItem('ynr.cat') || '@all';
@@ -150,6 +150,46 @@
     });
   }
 
+  // ── 그림 없는 기사: 언론사 로고 (설정에서 넣은 그림이 먼저) ─────────────
+  function placeholder(it) {
+    const ph = node('div', 'ynr-item-ph');
+    ph.dataset.src = it.src || '';
+    ph.dataset.name = it.origin || '뉴스';
+    fillPh(ph);
+    return ph;
+  }
+
+  function fillPh(ph) {
+    const logo = state.logos[ph.dataset.src];
+    ph.replaceChildren();
+    ph.classList.toggle('ynr-ph-custom', !!(logo && logo.src && logo.custom));
+    if (logo && logo.src) {
+      const img = node('img', logo.custom ? 'ynr-ph-cover' : 'ynr-ph-logo');
+      img.alt = '';
+      setImage(img, logo.src, () => { img.remove(); ph.classList.remove('ynr-ph-custom'); });
+      ph.appendChild(img);
+      if (logo.custom) return;
+    }
+    ph.appendChild(node('span', 'ynr-ph-name', ph.dataset.name));
+  }
+
+  async function requestLogos(keys) {
+    const need = Array.from(new Set(keys)).filter((k) => k && !(k in state.logos) && !state.logoWait.has(k));
+    if (!need.length) return;
+    need.forEach((k) => state.logoWait.add(k));
+    try {
+      const data = await call('logos', { keys: need });
+      Object.assign(state.logos, data.logos || {});
+    } catch (e) {
+      /* 로고는 없어도 된다 */
+    } finally {
+      need.forEach((k) => { state.logoWait.delete(k); if (!(k in state.logos)) state.logos[k] = { src: '' }; });
+    }
+    if (!state.alive) return;
+    root.querySelectorAll('.ynr-item-ph').forEach((ph) => { if (need.includes(ph.dataset.src)) fillPh(ph); });
+    renderLogoPreviews();
+  }
+
   // ── 목록 ───────────────────────────────────────────────────────────
   function itemRow(it) {
     const li = node('li', 'ynr-item');
@@ -157,10 +197,10 @@
     if (it.image) {
       const img = node('img', 'ynr-item-thumb');
       img.alt = ''; img.loading = 'lazy';
-      setImage(img, it.image, () => img.replaceWith(node('div', 'ynr-item-ph', it.origin || '뉴스')));
+      setImage(img, it.image, () => { const ph = placeholder(it); img.replaceWith(ph); requestLogos([it.src]); });
       li.appendChild(img);
     } else {
-      li.appendChild(node('div', 'ynr-item-ph', it.origin || '뉴스'));   // (액자형에서만 보임)
+      li.appendChild(placeholder(it));
     }
     const main = node('div', 'ynr-item-main');
     main.appendChild(node('div', 'ynr-item-title', it.title));
@@ -184,6 +224,7 @@
       if (seq !== state.seq || !state.alive) return;
       state.total = data.total;
       (data.items || []).forEach((it) => { state.items.push(it); el.list.appendChild(itemRow(it)); });
+      requestLogos((data.items || []).filter((it) => !it.image).map((it) => it.src));
       el.status.textContent = state.total
         ? '기사 ' + state.total + '개' + (state.hours ? ' (최근 ' + state.hours + '시간)' : '')
         : (state.hours ? '최근 ' + state.hours + '시간 안의 기사가 없습니다.' : '기사가 없습니다.');
@@ -271,14 +312,130 @@
     cat.categories.slice(1).forEach(([c, name]) => cbox.appendChild(checkbox(c, name, cats.has(c))));
     el.setCats.appendChild(cbox);
     if (outletIds == null) el.feeds.value = s.feeds || '';
+    el.outlets.querySelectorAll('input[type=checkbox]').forEach((cb) => cb.addEventListener('change', renderLogoRows));
+    renderLogoRows();
+  }
+
+  // 로고 자리 그림: 지금 고른 언론사 + 직접 넣은 RSS
+  function logoSources() {
+    const init = state.init;
+    const chosen = new Set(Array.from(el.outlets.querySelectorAll('input[type=checkbox]:checked')).map((x) => x.value));
+    return (init.sources || []).filter((src) => src.key.startsWith('f-') || chosen.has(src.key));
+  }
+
+  function renderLogoRows() {
+    if (!state.init || !state.init.sources) return;
+    const list = logoSources();
+    el.logoRows.replaceChildren();
+    if (!list.length) { el.logoRows.appendChild(node('div', 'ynr-help', '고른 언론사·RSS가 없습니다.')); return; }
+    list.forEach((src) => {
+      const row = node('div', 'ynr-logo-row');
+      row.dataset.key = src.key;
+      const prev = node('div', 'ynr-logo-prev');
+      const name = node('div', 'ynr-logo-name', src.name);
+      const input = document.createElement('input');
+      input.type = 'text'; input.className = 'ynr-logo-url'; input.spellcheck = false;
+      input.placeholder = '기본: 홈페이지 로고 (그림 주소를 넣거나 [파일])';
+      const cur = state.logoEdits[src.key] || '';
+      input.value = cur.startsWith('data:') ? '' : cur;
+      if (cur.startsWith('data:')) input.placeholder = '(올린 그림)';
+      input.addEventListener('change', () => {
+        const v = input.value.trim();
+        if (v && !/^https?:\/\/\S+$/.test(v)) { input.value = ''; toast('http(s) 그림 주소를 넣어 주세요.'); return; }
+        if (v) state.logoEdits[src.key] = v; else delete state.logoEdits[src.key];
+        renderLogoPreviews();
+      });
+      const file = document.createElement('input');
+      file.type = 'file'; file.accept = 'image/png,image/jpeg,image/gif,image/webp'; file.hidden = true;
+      file.addEventListener('change', async () => {
+        const f = file.files && file.files[0];
+        file.value = '';
+        if (!f) return;
+        try {
+          state.logoEdits[src.key] = await shrinkImage(f);
+          input.value = ''; input.placeholder = '(올린 그림)';
+          renderLogoPreviews();
+        } catch (e) { toast('그림을 읽지 못했습니다: ' + e.message); }
+      });
+      const pick = node('button', 'ynr-btn', '파일');
+      pick.type = 'button';
+      pick.addEventListener('click', () => file.click());
+      const reset = node('button', 'ynr-btn', '기본');
+      reset.type = 'button'; reset.title = '홈페이지 로고로 되돌리기';
+      reset.addEventListener('click', () => {
+        delete state.logoEdits[src.key];
+        input.value = ''; input.placeholder = '기본: 홈페이지 로고 (그림 주소를 넣거나 [파일])';
+        renderLogoPreviews();
+      });
+      row.append(prev, name, input, pick, reset, file);
+      el.logoRows.appendChild(row);
+    });
+    requestLogos(list.map((src) => src.key));
+    renderLogoPreviews();
+  }
+
+  function renderLogoPreviews() {
+    if (el.settings.hidden) return;
+    el.logoRows.querySelectorAll('.ynr-logo-row').forEach((row) => {
+      const key = row.dataset.key, prev = row.querySelector('.ynr-logo-prev');
+      const edit = state.logoEdits[key];
+      const saved = (state.init.settings.logos || {})[key];
+      const auto = state.logos[key];
+      // 저장된 그림을 [기본]으로 지웠으면 홈페이지 로고는 저장한 뒤에 보인다
+      const src = edit || (!saved && auto && auto.src) || '';
+      const want = src + '|' + (edit ? 1 : 0);
+      if (prev.dataset.want === want) return;
+      prev.dataset.want = want;
+      prev.replaceChildren();
+      prev.classList.toggle('ynr-ph-custom', !!edit);
+      if (src) {
+        const img = node('img', edit ? 'ynr-ph-cover' : 'ynr-ph-logo');
+        img.alt = '';
+        setImage(img, src, () => img.replaceWith(node('span', 'ynr-help', '열 수 없음')));
+        prev.appendChild(img);
+      } else {
+        prev.appendChild(node('span', 'ynr-help', saved && !edit ? '저장 후 기본' : (state.logoWait.has(key) ? '..' : '없음')));
+      }
+    });
+  }
+
+  // 올린 그림은 긴 쪽 640px까지 줄여 data: 주소로 (설정 파일에 들어간다)
+  function shrinkImage(fileObj) {
+    return new Promise((resolve, reject) => {
+      if (!/^image\/(png|jpeg|gif|webp)$/.test(fileObj.type)) { reject(new Error('png·jpg·gif·webp만')); return; }
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('파일을 읽지 못함'));
+      reader.onload = () => {
+        const img = new Image();
+        img.onerror = () => reject(new Error('그림이 아님'));
+        img.onload = () => {
+          const out = (max, type, q) => {
+            const r = Math.min(1, max / Math.max(img.width, img.height));
+            const c = document.createElement('canvas');
+            c.width = Math.max(1, Math.round(img.width * r)); c.height = Math.max(1, Math.round(img.height * r));
+            c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+            return c.toDataURL(type, q);
+          };
+          let url = out(640, fileObj.type === 'image/jpeg' ? 'image/jpeg' : 'image/png', 0.86);
+          if (url.length > 380 * 1024) url = out(640, 'image/jpeg', 0.8);
+          if (url.length > 380 * 1024) url = out(400, 'image/jpeg', 0.7);
+          if (url.length > 380 * 1024) { reject(new Error('그림이 너무 큽니다')); return; }
+          resolve(url);
+        };
+        img.src = reader.result;
+      };
+      reader.readAsDataURL(fileObj);
+    });
   }
 
   function openSettings() {
+    state.logoEdits = Object.assign({}, (state.init.settings && state.init.settings.logos) || {});
     renderSettings();
     el.setMsg.textContent = '';
     el.listView.hidden = true;
     el.reader.hidden = true;
     el.settings.hidden = false;
+    renderLogoPreviews();
   }
 
   async function saveSettings() {
@@ -286,7 +443,8 @@
     el.save.disabled = true;
     el.setMsg.textContent = '저장하는 중..';
     try {
-      const data = await call('save_settings', { outlets: pick(el.outlets), cats: pick(el.setCats), feeds: el.feeds.value });
+      const data = await call('save_settings', { outlets: pick(el.outlets), cats: pick(el.setCats), feeds: el.feeds.value, logos: state.logoEdits });
+      state.logos = {};   // (바뀐 로고로 다시)
       applyInit(data);
       el.setMsg.textContent = '저장했습니다.';
       toast('신문 · RSS 설정을 저장했습니다.');
