@@ -504,6 +504,21 @@ def _decode_body(data, encoding):
     return data
 
 
+class _Redirect(urllib.request.HTTPRedirectHandler):
+    """308(영구 이동)도 따라간다 (파이썬 3.11 전의 urllib는 308을 오류로 본다 - 한겨레 등)"""
+
+    def http_error_308(self, req, fp, code, msg, headers):
+        return self.http_error_302(req, fp, code, msg, headers)
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if code == 308:
+            code = 307
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_opener = urllib.request.build_opener(_Redirect)
+
+
 def http_get(url):
     """피드 bytes. 브라우저 UA로 물어 거절(403·404 등)되면 피드 UA로, http 주소면 https로도 한 번 더."""
     tries = [(url, {"User-Agent": DEFAULT_UA, "Accept": "application/rss+xml, application/xml;q=0.9, text/xml;q=0.9, */*;q=0.5"}),
@@ -514,7 +529,7 @@ def http_get(url):
     for i, (target, headers) in enumerate(tries):
         req = urllib.request.Request(target, headers={**headers, "Accept-Encoding": "gzip, deflate"})
         try:
-            with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT) as resp:
+            with _opener.open(req, timeout=FETCH_TIMEOUT) as resp:
                 buf = bytearray()
                 while True:
                     chunk = resp.read(64 * 1024)

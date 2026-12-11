@@ -178,7 +178,7 @@ def test_http_get_retries(monkeypatch):
             raise urllib.error.HTTPError(req.full_url, 403, "no", {}, None)
         return Resp(b"ok")
 
-    monkeypatch.setattr(m.urllib.request, "urlopen", fake)
+    monkeypatch.setattr(m._opener, "open", fake)
     assert m.http_get("http://x.ex/rss") == b"ok"
     assert seen[1][1] == m.FEED_UA
 
@@ -191,3 +191,29 @@ def test_escaped_html_summary():
     assert it["summary"] == "본문 첫 줄 <인용>"
     assert it["image"] == "https://ex.com/p.jpg"
     assert m.to_text("a &lt; b") == "a < b"
+
+
+def test_follows_308():
+    import threading
+    from http.server import HTTPServer, BaseHTTPRequestHandler
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            if self.path == "/old":
+                self.send_response(308)
+                self.send_header("Location", "/new")
+                self.end_headers()
+            else:
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"moved ok")
+
+    srv = HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        assert m.http_get(f"http://127.0.0.1:{srv.server_port}/old") == b"moved ok"
+    finally:
+        srv.shutdown()
