@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+ym_news_rss_settings.json
+*.tmp
