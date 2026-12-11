@@ -1,0 +1,76 @@
+<div class="ynr-wrap">
+  <div class="ynr-head">
+    <h2><i class="fa-solid fa-newspaper"></i> 신문 · RSS</h2>
+    <div class="ynr-head-actions">
+      <select class="ynr-hours" title="작성 시간대">
+        <option value="0">최신순 (전체)</option>
+        <option value="1">최근 1시간</option>
+        <option value="3">최근 3시간</option>
+        <option value="6">최근 6시간</option>
+        <option value="24">최근 24시간</option>
+      </select>
+      <div class="ynr-view-toggle" role="group" aria-label="보기 방식">
+        <button type="button" class="ynr-btn ynr-view" data-view="grid" title="액자형"><i class="fa-solid fa-table-cells-large"></i> 액자</button>
+        <button type="button" class="ynr-btn ynr-view" data-view="list" title="리스트형"><i class="fa-solid fa-list"></i> 리스트</button>
+      </div>
+      <button type="button" class="ynr-btn ynr-reload" title="다시 불러오기"><i class="fa-solid fa-rotate-right"></i> 새로고침</button>
+      <button type="button" class="ynr-btn ynr-open-settings" hidden title="설정 (관리자)"><i class="fa-solid fa-gear"></i> 설정</button>
+    </div>
+  </div>
+
+  <div class="ynr-libs" role="tablist"></div>
+  <div class="ynr-cats"></div>
+
+  <div class="ynr-list-view">
+    <div class="ynr-status"></div>
+    <div class="ynr-errors" hidden></div>
+    <ul class="ynr-list"></ul>
+    <button type="button" class="ynr-btn ynr-more" hidden>더 보기</button>
+  </div>
+
+  <article class="ynr-reader" hidden>
+    <div class="ynr-reader-bar">
+      <button type="button" class="ynr-btn ynr-back"><i class="fa-solid fa-arrow-left"></i> 목록</button>
+      <span class="ynr-spacer"></span>
+      <button type="button" class="ynr-btn ynr-newer"><i class="fa-solid fa-chevron-left"></i> 최신 기사</button>
+      <button type="button" class="ynr-btn ynr-older">지난 기사 <i class="fa-solid fa-chevron-right"></i></button>
+    </div>
+    <h1 class="ynr-r-title"></h1>
+    <div class="ynr-r-meta"></div>
+    <img class="ynr-r-image" alt="" hidden>
+    <div class="ynr-r-body"></div>
+    <div class="ynr-r-foot">
+      <a class="ynr-btn ynr-r-link" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-arrow-up-right-from-square"></i> 원문 보기</a>
+    </div>
+  </article>
+
+  <section class="ynr-settings" hidden>
+    <h3>설정 <small>(관리자)</small></h3>
+    <p class="ynr-help">고른 언론사의 RSS를 분류별로 모아 보여 줍니다. 분야를 고르면 언론사마다 그 분야 피드 단추가 생깁니다.</p>
+    <div class="ynr-set-block">
+      <div class="ynr-set-label">언론사</div>
+      <div class="ynr-outlets"></div>
+    </div>
+    <div class="ynr-set-block">
+      <div class="ynr-set-label">로고 · 대표 그림</div>
+      <p class="ynr-help">그림이 없는 기사에는 언론사(사이트) 홈페이지의 로고를 보여 줍니다. 다른 그림을 쓰려면 그림 주소를 넣거나 [파일]로 올리세요 (넣은 그림은 카드의 그림 자리를 채웁니다). 직접 넣은 RSS는 저장한 뒤에 여기에 나옵니다.</p>
+      <div class="ynr-logo-rows"></div>
+    </div>
+    <div class="ynr-set-block">
+      <div class="ynr-set-label">분야 피드</div>
+      <div class="ynr-set-cats"></div>
+    </div>
+    <div class="ynr-set-block">
+      <div class="ynr-set-label">직접 넣는 RSS</div>
+      <p class="ynr-help">한 줄에 <code>주소 | 분류 | 이름</code> (분류·이름은 선택). 분류가 정해진 분류(종합·경제·방송·통신·인터넷·IT·과학·해외·영문)면 그 안에, 없던 이름이면 그 이름의 분류를 새로 만듭니다.</p>
+      <textarea class="ynr-feeds" rows="6" spellcheck="false" placeholder="https://example.com/rss.xml | IT·과학 | 예시 블로그"></textarea>
+    </div>
+    <div class="ynr-set-actions">
+      <button type="button" class="ynr-btn ynr-defaults">기본 언론사로</button>
+      <span class="ynr-spacer"></span>
+      <button type="button" class="ynr-btn ynr-cancel">닫기</button>
+      <button type="button" class="ynr-btn ynr-primary ynr-save">저장</button>
+    </div>
+    <div class="ynr-set-msg"></div>
+  </section>
+</div>
